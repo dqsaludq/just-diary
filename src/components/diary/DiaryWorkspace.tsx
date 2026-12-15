@@ -765,6 +765,7 @@ export function DiaryWorkspace() {
         <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-4 sm:p-5 space-y-4">
           {activePanel === "voice" && (
             <VoiceRecorder
+              aiConfigured={integrations?.ai.configured}
               languageHint={profile?.speech_language || "ml-IN"}
               onTranscriptReady={handleVoiceReady}
             />

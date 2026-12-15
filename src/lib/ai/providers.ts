@@ -78,6 +78,18 @@ function handleGeminiErrorResponse(status: number, bodyText: string, contextLabe
   throw new Error(`${contextLabel} error (${status}): ${bodyText}`);
 }
 
+function buildGeminiGenerationConfig(temperature: number, jsonMode: boolean, model: string) {
+  const config: Record<string, unknown> = { temperature };
+  if (jsonMode) {
+    config.responseMimeType = "application/json";
+  }
+  // Disable internal reasoning tokens on Gemini 2.5 Flash for fast <1.5s voice/NLU responses
+  if (model.includes("2.5")) {
+    config.thinkingConfig = { thinkingBudget: 0 };
+  }
+  return config;
+}
+
 export interface TranscriptionResult {
   text: string;
   provider: "gemini";
@@ -127,7 +139,7 @@ export async function transcribeAudioWithAI(params: {
               ],
             },
           ],
-          generationConfig: { temperature: 0.1 },
+          generationConfig: buildGeminiGenerationConfig(0.1, false, env.geminiModel),
         }),
       }
     );
@@ -204,7 +216,7 @@ export async function transcribeAudioWithAI(params: {
             parts: [{ text: prompt }, { file_data: { mime_type: cleanMime, file_uri: fileUri } }],
           },
         ],
-        generationConfig: { temperature: 0.1 },
+        generationConfig: buildGeminiGenerationConfig(0.1, false, env.geminiModel),
       }),
     }
   );
@@ -251,10 +263,11 @@ export async function generateStructuredAIJson<T>(params: {
             parts: [{ text: params.userPrompt }],
           },
         ],
-        generationConfig: {
-          temperature: params.temperature ?? 0.15,
-          responseMimeType: "application/json",
-        },
+        generationConfig: buildGeminiGenerationConfig(
+          params.temperature ?? 0.15,
+          true,
+          env.geminiModel
+        ),
       }),
     }
   );
@@ -294,7 +307,11 @@ export async function generateTextWithAI(params: {
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: params.systemPrompt }] },
         contents: [{ role: "user", parts: [{ text: params.userPrompt }] }],
-        generationConfig: { temperature: params.temperature ?? 0.25 },
+        generationConfig: buildGeminiGenerationConfig(
+          params.temperature ?? 0.25,
+          false,
+          env.geminiModel
+        ),
       }),
     }
   );

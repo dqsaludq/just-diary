@@ -25,6 +25,7 @@ interface SpeechRecognitionInstance {
   lang: string;
   onresult: ((event: SpeechRecognitionEventLike) => void) | null;
   onerror: ((event: { error?: string }) => void) | null;
+  onend: (() => void) | null;
   start: () => void;
   stop: () => void;
 }
@@ -40,6 +41,7 @@ export interface VoiceTranscriptionPayload {
 interface VoiceRecorderProps {
   languageHint?: string;
   compact?: boolean;
+  aiConfigured?: boolean;
   onTranscriptReady: (payload: VoiceTranscriptionPayload) => void;
   onLiveText?: (liveText: string) => void;
 }
@@ -47,6 +49,7 @@ interface VoiceRecorderProps {
 export function VoiceRecorder({
   languageHint = "ml-IN",
   compact = false,
+  aiConfigured,
   onTranscriptReady,
   onLiveText,
 }: VoiceRecorderProps) {
@@ -56,6 +59,8 @@ export function VoiceRecorder({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [selectedLang, setSelectedLang] = useState(languageHint);
   const [audioPreviewUrl, setAudioPreviewUrl] = useState<string | null>(null);
+  const [hasSpeechRec, setHasSpeechRec] = useState(false);
+  const [captureMode, setCaptureMode] = useState<"live" | "audio">("audio");
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -63,11 +68,25 @@ export function VoiceRecorder({
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const finalSpeechRef = useRef("");
+  const liveTranscriptRef = useRef("");
   const durationRef = useRef(0);
+  const isActivelyRecordingRef = useRef(false);
 
   useEffect(() => {
     setSelectedLang(languageHint);
   }, [languageHint]);
+
+  useEffect(() => {
+    const supported = Boolean(
+      typeof window !== "undefined" &&
+        ((window as unknown as { SpeechRecognition?: unknown }).SpeechRecognition ||
+          (window as unknown as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition)
+    );
+    setHasSpeechRec(supported);
+    if (supported && aiConfigured === false) {
+      setCaptureMode("live");
+    }
+  }, [aiConfigured]);
 
   useEffect(() => {
     return () => {
@@ -107,11 +126,22 @@ export function VoiceRecorder({
           }
         }
         const combined = `${finalSpeechRef.current} ${interim}`.trim();
+        liveTranscriptRef.current = combined;
         setLiveTranscript(combined);
         onLiveText?.(combined);
       };
       rec.onerror = () => {
         // Ignore non-fatal browser speech recognition errors; server audio transcription handles full audio
+      };
+      rec.onend = () => {
+        // Android Chrome often ends Web Speech after a short pause even with continuous=true; restart seamlessly while recording
+        if (isActivelyRecordingRef.current) {
+          try {
+            rec.start();
+          } catch {
+            // ignore restart race
+          }
+        }
       };
       rec.start();
       recognitionRef.current = rec;
@@ -131,13 +161,37 @@ export function VoiceRecorder({
 
   const startRecording = async () => {
     setErrorMessage(null);
+    finalSpeechRef.current = "";
+    liveTranscriptRef.current = "";
+    setLiveTranscript("");
+    durationRef.current = 0;
+    setDurationSeconds(0);
+
+    // Pure Instant Live Speech mode: zero MediaRecorder mic contention & 0ms wait on stop
+    if (captureMode === "live" && hasSpeechRec) {
+      isActivelyRecordingRef.current = true;
+      setStatus("recording");
+      timerRef.current = setInterval(() => {
+        durationRef.current += 1;
+        setDurationSeconds(durationRef.current);
+      }, 1000);
+      startSpeechPreview(selectedLang);
+      return;
+    }
+
     if (!navigator.mediaDevices?.getUserMedia) {
       setErrorMessage("Your browser does not support microphone audio capture.");
       return;
     }
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          channelCount: 1,
+        },
+      });
       streamRef.current = stream;
 
       const preferredTypes = [
@@ -149,21 +203,26 @@ export function VoiceRecorder({
       const supportedMime =
         preferredTypes.find((m) => MediaRecorder.isTypeSupported(m)) || "";
 
-      const recorder = supportedMime
-        ? new MediaRecorder(stream, { mimeType: supportedMime })
-        : new MediaRecorder(stream);
+      let recorder: MediaRecorder;
+      try {
+        recorder = supportedMime
+          ? new MediaRecorder(stream, { mimeType: supportedMime, audioBitsPerSecond: 24000 })
+          : new MediaRecorder(stream, { audioBitsPerSecond: 24000 });
+      } catch {
+        recorder = supportedMime
+          ? new MediaRecorder(stream, { mimeType: supportedMime })
+          : new MediaRecorder(stream);
+      }
 
       chunksRef.current = [];
-      finalSpeechRef.current = "";
-      setLiveTranscript("");
-      durationRef.current = 0;
-      setDurationSeconds(0);
+      isActivelyRecordingRef.current = true;
 
       recorder.ondataavailable = (e) => {
         if (e.data.size > 0) chunksRef.current.push(e.data);
       };
 
       recorder.onstop = async () => {
+        isActivelyRecordingRef.current = false;
         stopSpeechPreview();
         if (timerRef.current) clearInterval(timerRef.current);
         stream.getTracks().forEach((t) => t.stop());
@@ -179,8 +238,8 @@ export function VoiceRecorder({
         await uploadAndTranscribe(blob, mime, durationRef.current, previewUrl);
       };
 
-      // Use 2-second timeslice so long recordings stream cleanly without memory spikes
-      recorder.start(2000);
+      // Use 1-second timeslice + 24kbps speech bitrate for fast mobile uploads
+      recorder.start(1000);
       mediaRecorderRef.current = recorder;
       setStatus("recording");
 
@@ -201,8 +260,16 @@ export function VoiceRecorder({
   };
 
   const pauseRecording = () => {
+    if (captureMode === "live" && !mediaRecorderRef.current) {
+      isActivelyRecordingRef.current = false;
+      stopSpeechPreview();
+      if (timerRef.current) clearInterval(timerRef.current);
+      setStatus("paused");
+      return;
+    }
     const rec = mediaRecorderRef.current;
     if (rec && rec.state === "recording") {
+      isActivelyRecordingRef.current = false;
       rec.pause();
       stopSpeechPreview();
       if (timerRef.current) clearInterval(timerRef.current);
@@ -211,8 +278,19 @@ export function VoiceRecorder({
   };
 
   const resumeRecording = () => {
+    if (captureMode === "live" && !mediaRecorderRef.current) {
+      isActivelyRecordingRef.current = true;
+      timerRef.current = setInterval(() => {
+        durationRef.current += 1;
+        setDurationSeconds(durationRef.current);
+      }, 1000);
+      startSpeechPreview(selectedLang);
+      setStatus("recording");
+      return;
+    }
     const rec = mediaRecorderRef.current;
     if (rec && rec.state === "paused") {
+      isActivelyRecordingRef.current = true;
       rec.resume();
       timerRef.current = setInterval(() => {
         durationRef.current += 1;
@@ -225,9 +303,31 @@ export function VoiceRecorder({
 
   const stopRecording = () => {
     const rec = mediaRecorderRef.current;
+    if (!rec && (status === "recording" || status === "paused")) {
+      isActivelyRecordingRef.current = false;
+      stopSpeechPreview();
+      if (timerRef.current) clearInterval(timerRef.current);
+      const captured = (finalSpeechRef.current || liveTranscriptRef.current).trim();
+      setStatus("idle");
+      if (captured) {
+        onTranscriptReady({
+          text: captured,
+          provider: "browser",
+          voiceRecordingId: null,
+          durationSeconds: durationRef.current,
+        });
+      } else {
+        setErrorMessage("No speech detected. Speak clearly after tapping the mic button.");
+      }
+      return;
+    }
+
     if (rec && (rec.state === "recording" || rec.state === "paused")) {
-      setStatus("transcribing");
+      isActivelyRecordingRef.current = false;
+      const immediateBrowserText = (finalSpeechRef.current || liveTranscriptRef.current).trim();
+      setStatus(immediateBrowserText ? "idle" : "transcribing");
       rec.stop();
+      mediaRecorderRef.current = null;
     }
   };
 
@@ -237,9 +337,9 @@ export function VoiceRecorder({
     durationSec: number,
     previewUrl: string
   ) => {
-    const browserText = finalSpeechRef.current.trim() || liveTranscript.trim();
+    const browserText = (finalSpeechRef.current || liveTranscriptRef.current).trim();
 
-    try {
+    const buildFormData = () => {
       const formData = new FormData();
       formData.append("audio", blob, `voice-${Date.now()}.webm`);
       formData.append("durationSeconds", String(durationSec));
@@ -247,10 +347,34 @@ export function VoiceRecorder({
       if (browserText) {
         formData.append("browserTranscript", browserText);
       }
+      return formData;
+    };
 
+    // Instant path (< 50ms): when browser Web Speech already captured speech, deliver text right away and archive audio in background
+    if (browserText) {
+      setStatus("idle");
+      onTranscriptReady({
+        text: browserText,
+        provider: "browser",
+        voiceRecordingId: null,
+        durationSeconds: durationSec,
+        audioObjectUrl: previewUrl,
+      });
+      void fetch("/api/ai/transcribe?saveOnly=1", {
+        method: "POST",
+        body: buildFormData(),
+      }).catch(() => undefined);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 15_000);
+
+    try {
       const res = await fetch("/api/ai/transcribe", {
         method: "POST",
-        body: formData,
+        body: buildFormData(),
+        signal: controller.signal,
       });
 
       const json = await res.json();
@@ -267,7 +391,7 @@ export function VoiceRecorder({
         return;
       }
 
-      // If AI server transcription is not configured or free quota is exhausted, keep real browser speech transcript if captured
+      // If AI server transcription is not configured or free quota is exhausted, report clearly
       if (
         (res.status === 503 && json.code === "AI_NOT_CONFIGURED") ||
         res.status === 429 ||
@@ -275,55 +399,28 @@ export function VoiceRecorder({
       ) {
         const isQuota = res.status === 429 || json.code === "AI_QUOTA_EXHAUSTED";
         setStatus("idle");
-        if (browserText) {
-          setErrorMessage(
-            isQuota
-              ? "Free Gemini AI quota is exhausted — kept browser speech recognition text. Edit and save manually."
-              : "Server Gemini AI is not configured — using browser speech recognition text. Audio was saved if enabled."
-          );
-          onTranscriptReady({
-            text: browserText,
-            provider: "browser",
-            voiceRecordingId: json.voiceRecordingId ?? null,
-            durationSeconds: durationSec,
-            audioObjectUrl: previewUrl,
-          });
-        } else {
-          setErrorMessage(
-            isQuota
-              ? "Free Gemini AI quota is exhausted right now. Type or edit your diary manually and click Save."
-              : "Server AI transcription requires GEMINI_API_KEY (Google AI Studio Free Tier) in .env.local (browser speech recognition captured no text)."
-          );
+        setErrorMessage(
+          isQuota
+            ? "Free Gemini AI quota is exhausted right now. Type your diary manually and click Save."
+            : "Server AI key (GEMINI_API_KEY) is not set yet. Switch to Instant mode (⚡) above for free live voice typing!"
+        );
+        if (hasSpeechRec && !isQuota) {
+          setCaptureMode("live");
         }
         return;
       }
 
       setStatus("idle");
-      if (browserText) {
-        setErrorMessage(`Server transcription unavailable (${json.error || res.status}). Kept browser dictation.`);
-        onTranscriptReady({
-          text: browserText,
-          provider: "browser",
-          voiceRecordingId: json.voiceRecordingId ?? null,
-          durationSeconds: durationSec,
-          audioObjectUrl: previewUrl,
-        });
-      } else {
-        setErrorMessage(json.error || "Transcription failed.");
-      }
+      setErrorMessage(json.error || "Transcription failed.");
     } catch (err) {
       setStatus("idle");
-      if (browserText) {
-        onTranscriptReady({
-          text: browserText,
-          provider: "browser",
-          voiceRecordingId: null,
-          durationSeconds: durationSec,
-          audioObjectUrl: previewUrl,
-        });
+      if (err instanceof Error && err.name === "AbortError") {
+        setErrorMessage("Transcription timed out (15s). Please try a shorter recording or type directly.");
       } else {
         setErrorMessage(err instanceof Error ? err.message : "Network error while uploading audio.");
       }
+    } finally {
+      clearTimeout(timeoutId);
     }
   };
 
@@ -360,6 +457,21 @@ export function VoiceRecorder({
         </div>
 
         <div className="flex items-center gap-2">
+          {hasSpeechRec && (
+            <button
+              type="button"
+              disabled={status !== "idle"}
+              onClick={() => setCaptureMode((m) => (m === "live" ? "audio" : "live"))}
+              title={
+                captureMode === "live"
+                  ? "Instant zero-delay browser speech-to-text"
+                  : "Record audio + transcribe via server AI"
+              }
+              className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1 text-[11px] font-medium text-[var(--text-main)] disabled:opacity-50"
+            >
+              {captureMode === "live" ? "⚡ Instant" : "🎙 Audio"}
+            </button>
+          )}
           <select
             aria-label="Speech recognition language"
             value={selectedLang}

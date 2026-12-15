@@ -5,7 +5,7 @@ import { X, Sparkles, Send, CheckCircle2, Calendar, CheckSquare, BookOpen, Flame
 import { useApp } from "@/components/providers/AppProvider";
 import { VoiceRecorder, type VoiceTranscriptionPayload } from "@/components/voice/VoiceRecorder";
 import type { AIActionPlan } from "@/lib/ai/plan-schema";
-import { formatDDMMYYYY } from "@/lib/datetime";
+import { formatDDMMYYYY, todayIsoDate } from "@/lib/datetime";
 
 interface ProcessResponse {
   sessionId: string;
@@ -15,7 +15,7 @@ interface ProcessResponse {
 }
 
 export function QuickVoiceModal() {
-  const { quickVoiceOpen, setQuickVoiceOpen, profile, refreshAppState } = useApp();
+  const { quickVoiceOpen, setQuickVoiceOpen, profile, integrations, refreshAppState } = useApp();
   const [text, setText] = useState("");
   const [voiceRecordingId, setVoiceRecordingId] = useState<string | null>(null);
   const [inputMode, setInputMode] = useState<"text" | "voice">("voice");
@@ -96,6 +96,55 @@ export function QuickVoiceModal() {
     }
   };
 
+  const handleDirectSaveDiary = async () => {
+    if (!text.trim()) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/diary", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          content: text.trim(),
+          original_transcript: voiceRecordingId ? text.trim() : null,
+          category: "Personal",
+          entry_type: "diary",
+          entry_date: todayIsoDate(profile?.timezone || "Asia/Kolkata"),
+          language: profile?.primary_language || "ml",
+          voice_recording_id: voiceRecordingId,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setError(json.error || "Failed to save diary entry.");
+      } else {
+        setResult({
+          sessionId: "manual",
+          committed: true,
+          createdRecords: [{ type: "diary", id: json.entry?.id || "saved", title: text.trim().slice(0, 40) }],
+          plan: {
+            primaryIntent: "diary_entry",
+            confidence: 1,
+            needsClarification: false,
+            clarificationQuestion: null,
+            reply: "Saved directly to today's Diary.",
+            diaryEntry: null,
+            events: [],
+            tasks: [],
+            habits: [],
+            reminders: [],
+            taskUpdates: [],
+          },
+        });
+        void refreshAppState();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Network error");
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const closeAndReset = () => {
     setQuickVoiceOpen(false);
     setText("");
@@ -123,7 +172,9 @@ export function QuickVoiceModal() {
 
         <VoiceRecorder
           compact
+          aiConfigured={integrations?.ai.configured}
           languageHint={profile?.speech_language || "ml-IN"}
+          onLiveText={(live) => setText(live)}
           onTranscriptReady={handleTranscript}
         />
 
@@ -144,6 +195,15 @@ export function QuickVoiceModal() {
         </div>
 
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={loading || !text.trim()}
+            onClick={() => void handleDirectSaveDiary()}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] hover:bg-[var(--bg-muted)] disabled:opacity-50 py-2.5 px-3.5 text-sm font-semibold"
+          >
+            <BookOpen className="h-4 w-4 text-teal-700" />
+            Save Diary
+          </button>
           <button
             type="button"
             disabled={loading || !text.trim()}
