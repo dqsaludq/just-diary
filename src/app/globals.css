@@ -1,0 +1,41 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg-app: #ffffff;
+  --bg-card: #ffffff;
+  --bg-muted: #f4f4f5;
+  --text-main: #18181b;
+  --text-muted: #71717a;
+  --border-subtle: #e4e4e7;
+  --accent: #0f766e;
+  --accent-hover: #115e59;
+  --accent-soft: #f0fdfa;
+}
+
+.dark {
+  --bg-app: #09090b;
+  --bg-card: #121215;
+  --bg-muted: #1c1c21;
+  --text-main: #f4f4f5;
+  --text-muted: #a1a1aa;
+  --border-subtle: #27272a;
+  --accent: #14b8a6;
+  --accent-hover: #0d9488;
+  --accent-soft: rgba(20, 184, 166, 0.12);
+}
+
+html,
+body {
+  background-color: var(--bg-app);
+  color: var(--text-main);
+  font-family: "Plus Jakarta Sans", "Noto Sans Malayalam", "Manjari", "Nirmala UI", system-ui, -apple-system, sans-serif;
+  line-height: 1.6;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.font-malayalam {
+  font-family: "Noto Sans Malayalam", "Manjari", "Nirmala UI", "Plus Jakarta Sans", system-ui, sans-serif;
+  line-height: 1.7;
+}
