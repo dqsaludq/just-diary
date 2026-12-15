@@ -8,7 +8,69 @@ import {
   transcribeAudioWithAI,
 } from "@/lib/ai/providers";
 
+export const maxDuration = 60;
+
 const MAX_AUDIO_BYTES = 50 * 1024 * 1024;
+
+interface ExtractedAudioInput {
+  audioBuffer: Buffer;
+  fileSize: number;
+  cleanMime: string;
+  durationSeconds: number;
+  languageHint: string;
+  browserTranscript: string;
+}
+
+async function parseAudioRequest(request: NextRequest): Promise<ExtractedAudioInput | { error: string }> {
+  const contentType = request.headers.get("content-type") || "";
+  if (contentType.includes("application/json")) {
+    const body = (await request.json().catch(() => null)) as {
+      audioBase64?: unknown;
+      mimeType?: unknown;
+      durationSeconds?: unknown;
+      languageHint?: unknown;
+      browserTranscript?: unknown;
+    } | null;
+
+    if (!body || typeof body.audioBase64 !== "string" || !body.audioBase64.length) {
+      return { error: "Missing audio payload." };
+    }
+    const audioBuffer = Buffer.from(body.audioBase64, "base64");
+    if (audioBuffer.byteLength === 0 || audioBuffer.byteLength > MAX_AUDIO_BYTES) {
+      return { error: "Audio file must be between 1 byte and 50 MB." };
+    }
+    const rawMime = typeof body.mimeType === "string" ? body.mimeType : "audio/webm";
+    return {
+      audioBuffer,
+      fileSize: audioBuffer.byteLength,
+      cleanMime: rawMime.split(";")[0] || "audio/webm",
+      durationSeconds: Math.max(0, Math.round(Number(body.durationSeconds || 0))),
+      languageHint: String(body.languageHint || "ml-IN"),
+      browserTranscript: String(body.browserTranscript || "").trim(),
+    };
+  }
+
+  const formData = await request.formData().catch(() => null);
+  if (!formData) {
+    return { error: "Invalid audio request payload." };
+  }
+  const file = formData.get("audio");
+  if (!(file instanceof File)) {
+    return { error: "Missing 'audio' file field." };
+  }
+  if (file.size === 0 || file.size > MAX_AUDIO_BYTES) {
+    return { error: "Audio file must be between 1 byte and 50 MB." };
+  }
+  const arrayBuffer = await file.arrayBuffer();
+  return {
+    audioBuffer: Buffer.from(arrayBuffer),
+    fileSize: file.size,
+    cleanMime: (file.type || "audio/webm").split(";")[0] || "audio/webm",
+    durationSeconds: Math.max(0, Math.round(Number(formData.get("durationSeconds") || 0))),
+    languageHint: String(formData.get("languageHint") || "ml-IN"),
+    browserTranscript: String(formData.get("browserTranscript") || "").trim(),
+  };
+}
 
 export async function POST(request: NextRequest) {
   const ctx = await getAuthenticatedContext();
@@ -24,27 +86,14 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const formData = await request.formData().catch(() => null);
-  if (!formData) {
-    return NextResponse.json({ error: "Invalid multipart form data." }, { status: 400 });
+  const parsedInput = await parseAudioRequest(request);
+  if ("error" in parsedInput) {
+    return NextResponse.json({ error: parsedInput.error }, { status: 400 });
   }
 
-  const file = formData.get("audio");
-  if (!(file instanceof File)) {
-    return NextResponse.json({ error: "Missing 'audio' file field." }, { status: 400 });
-  }
-
-  if (file.size === 0 || file.size > MAX_AUDIO_BYTES) {
-    return NextResponse.json(
-      { error: "Audio file must be between 1 byte and 50 MB." },
-      { status: 400 }
-    );
-  }
-
+  const { audioBuffer, fileSize, cleanMime, durationSeconds, languageHint, browserTranscript } =
+    parsedInput;
   const saveOnly = request.nextUrl.searchParams.get("saveOnly") === "1";
-  const durationSeconds = Math.max(0, Math.round(Number(formData.get("durationSeconds") || 0)));
-  const languageHint = String(formData.get("languageHint") || "ml-IN");
-  const browserTranscript = String(formData.get("browserTranscript") || "").trim();
 
   // Fast-fail immediately if Gemini is not configured and we don't even have a browser transcript
   const env = getServerEnv();
@@ -64,18 +113,13 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const [{ data: profile }, arrayBuffer] = await Promise.all([
-    ctx.supabase
-      .from("profiles")
-      .select("save_original_audio")
-      .eq("id", ctx.user.id)
-      .maybeSingle(),
-    file.arrayBuffer(),
-  ]);
+  const { data: profile } = await ctx.supabase
+    .from("profiles")
+    .select("save_original_audio")
+    .eq("id", ctx.user.id)
+    .maybeSingle();
 
   const shouldSaveAudio = profile?.save_original_audio ?? true;
-  const audioBuffer = Buffer.from(arrayBuffer);
-  const cleanMime = (file.type || "audio/webm").split(";")[0];
   const ext = cleanMime.includes("mp4") || cleanMime.includes("m4a")
     ? "m4a"
     : cleanMime.includes("ogg")
@@ -104,7 +148,7 @@ export async function POST(request: NextRequest) {
         user_id: ctx.user.id,
         storage_path: storagePath,
         mime_type: cleanMime,
-        file_size_bytes: file.size,
+        file_size_bytes: fileSize,
         duration_seconds: durationSeconds,
         transcription: browserTranscript || null,
         transcription_language: languageHint,
@@ -148,7 +192,7 @@ export async function POST(request: NextRequest) {
         user_id: ctx.user.id,
         storage_path: storagePath,
         mime_type: cleanMime,
-        file_size_bytes: file.size,
+        file_size_bytes: fileSize,
         duration_seconds: durationSeconds,
         transcription: result.text,
         transcription_language: languageHint,
@@ -173,7 +217,7 @@ export async function POST(request: NextRequest) {
         user_id: ctx.user.id,
         storage_path: storagePath,
         mime_type: cleanMime,
-        file_size_bytes: file.size,
+        file_size_bytes: fileSize,
         duration_seconds: durationSeconds,
         transcription: browserTranscript || null,
         transcription_language: languageHint,

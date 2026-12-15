@@ -18,6 +18,8 @@ import { DEFAULT_TIMEZONE } from "@/lib/datetime";
 import { isDiaryDateAllowed } from "@/lib/tasks/recurrence";
 import type { Profile } from "@/types/database";
 
+export const maxDuration = 60;
+
 function isMemoryQueryText(text: string): boolean {
   return (
     text.includes("?") ||

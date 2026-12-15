@@ -121,10 +121,13 @@ export async function transcribeAudioWithAI(params: {
     const response = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
         env.geminiModel
-      )}:generateContent?key=${encodeURIComponent(env.geminiApiKey)}`,
+      )}:generateContent`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": env.geminiApiKey,
+        },
         body: JSON.stringify({
           contents: [
             {
@@ -162,14 +165,11 @@ export async function transcribeAudioWithAI(params: {
   }
 
   // Resumable upload for long recordings > 15MB
-  const initRes = await fetch(
-    `https://generativelanguage.googleapis.com/upload/v1beta/files?key=${encodeURIComponent(
-      env.geminiApiKey
-    )}`,
-    {
-      method: "POST",
-      headers: {
-        "X-Goog-Upload-Protocol": "resumable",
+  const initRes = await fetch("https://generativelanguage.googleapis.com/upload/v1beta/files", {
+    method: "POST",
+    headers: {
+      "x-goog-api-key": env.geminiApiKey,
+      "X-Goog-Upload-Protocol": "resumable",
         "X-Goog-Upload-Command": "start",
         "X-Goog-Upload-Header-Content-Length": String(params.audioBuffer.byteLength),
         "X-Goog-Upload-Header-Content-Type": cleanMime,
@@ -206,10 +206,13 @@ export async function transcribeAudioWithAI(params: {
   const genRes = await fetch(
     `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
       env.geminiModel
-    )}:generateContent?key=${encodeURIComponent(env.geminiApiKey)}`,
+    )}:generateContent`,
     {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": env.geminiApiKey,
+      },
       body: JSON.stringify({
         contents: [
           {
@@ -249,10 +252,13 @@ export async function generateStructuredAIJson<T>(params: {
   const response = await fetch(
     `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
       env.geminiModel
-    )}:generateContent?key=${encodeURIComponent(env.geminiApiKey)}`,
+    )}:generateContent`,
     {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": env.geminiApiKey,
+      },
       body: JSON.stringify({
         systemInstruction: {
           parts: [{ text: params.systemPrompt }],
@@ -300,10 +306,13 @@ export async function generateTextWithAI(params: {
   const response = await fetch(
     `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
       env.geminiModel
-    )}:generateContent?key=${encodeURIComponent(env.geminiApiKey)}`,
+    )}:generateContent`,
     {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": env.geminiApiKey,
+      },
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: params.systemPrompt }] },
         contents: [{ role: "user", parts: [{ text: params.userPrompt }] }],

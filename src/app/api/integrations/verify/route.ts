@@ -54,7 +54,8 @@ export async function POST() {
       const res = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
           env.geminiModel
-        )}?key=${encodeURIComponent(env.geminiApiKey)}`
+        )}`,
+        { headers: { "x-goog-api-key": env.geminiApiKey } }
       );
       if (res.ok) {
         aiReady = true;

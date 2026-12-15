@@ -83,10 +83,10 @@ export function VoiceRecorder({
           (window as unknown as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition)
     );
     setHasSpeechRec(supported);
-    if (supported && aiConfigured === false) {
+    if (supported) {
       setCaptureMode("live");
     }
-  }, [aiConfigured]);
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -339,7 +339,41 @@ export function VoiceRecorder({
   ) => {
     const browserText = (finalSpeechRef.current || liveTranscriptRef.current).trim();
 
-    const buildFormData = () => {
+    if (blob.size === 0 && !browserText) {
+      setStatus("idle");
+      setErrorMessage("Recording was too short or silent. Tap mic and speak for at least 1 second.");
+      return;
+    }
+
+    const blobToBase64 = (targetBlob: Blob): Promise<string> =>
+      new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          const resStr = typeof reader.result === "string" ? reader.result : "";
+          const commaIdx = resStr.indexOf(",");
+          resolve(commaIdx >= 0 ? resStr.slice(commaIdx + 1) : resStr);
+        };
+        reader.onerror = () => reject(new Error("Could not read audio recording."));
+        reader.readAsDataURL(targetBlob);
+      });
+
+    const buildRequestInit = async (signal?: AbortSignal): Promise<RequestInit> => {
+      // Send reliable JSON base64 for clips <= 3 MB so Android Chrome avoids multipart FormData blob drops
+      if (blob.size <= 3 * 1024 * 1024) {
+        const audioBase64 = await blobToBase64(blob);
+        return {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            audioBase64,
+            mimeType: mimeType || blob.type || "audio/webm",
+            durationSeconds: durationSec,
+            languageHint: selectedLang,
+            browserTranscript: browserText,
+          }),
+          signal,
+        };
+      }
       const formData = new FormData();
       formData.append("audio", blob, `voice-${Date.now()}.webm`);
       formData.append("durationSeconds", String(durationSec));
@@ -347,7 +381,7 @@ export function VoiceRecorder({
       if (browserText) {
         formData.append("browserTranscript", browserText);
       }
-      return formData;
+      return { method: "POST", body: formData, signal };
     };
 
     // Instant path (< 50ms): when browser Web Speech already captured speech, deliver text right away and archive audio in background
@@ -360,22 +394,27 @@ export function VoiceRecorder({
         durationSeconds: durationSec,
         audioObjectUrl: previewUrl,
       });
-      void fetch("/api/ai/transcribe?saveOnly=1", {
-        method: "POST",
-        body: buildFormData(),
-      }).catch(() => undefined);
+      void buildRequestInit()
+        .then((init) => fetch("/api/ai/transcribe?saveOnly=1", init))
+        .catch(() => undefined);
       return;
     }
 
+    const sendWithSingleRetry = async (signal: AbortSignal) => {
+      const init = await buildRequestInit(signal);
+      try {
+        return await fetch("/api/ai/transcribe", init);
+      } catch (firstErr) {
+        if (firstErr instanceof Error && firstErr.name === "AbortError") throw firstErr;
+        return await fetch("/api/ai/transcribe", await buildRequestInit(signal));
+      }
+    };
+
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 15_000);
+    const timeoutId = setTimeout(() => controller.abort(), 25_000);
 
     try {
-      const res = await fetch("/api/ai/transcribe", {
-        method: "POST",
-        body: buildFormData(),
-        signal: controller.signal,
-      });
+      const res = await sendWithSingleRetry(controller.signal);
 
       const json = await res.json();
 
@@ -401,10 +440,10 @@ export function VoiceRecorder({
         setStatus("idle");
         setErrorMessage(
           isQuota
-            ? "Free Gemini AI quota is exhausted right now. Type your diary manually and click Save."
-            : "Server AI key (GEMINI_API_KEY) is not set yet. Switch to Instant mode (⚡) above for free live voice typing!"
+            ? "Free Gemini AI quota is exhausted right now. Switch to ⚡ Instant mode or type manually."
+            : "Server AI key (GEMINI_API_KEY) is not set yet. Use ⚡ Instant mode above for free live voice typing!"
         );
-        if (hasSpeechRec && !isQuota) {
+        if (hasSpeechRec) {
           setCaptureMode("live");
         }
         return;
@@ -415,9 +454,18 @@ export function VoiceRecorder({
     } catch (err) {
       setStatus("idle");
       if (err instanceof Error && err.name === "AbortError") {
-        setErrorMessage("Transcription timed out (15s). Please try a shorter recording or type directly.");
+        setErrorMessage("Upload timed out. Switched to ⚡ Instant mode — tap mic to speak directly.");
       } else {
-        setErrorMessage(err instanceof Error ? err.message : "Network error while uploading audio.");
+        setErrorMessage(
+          hasSpeechRec
+            ? "Mobile network upload failed — switched to ⚡ Instant mode. Tap mic to speak directly!"
+            : err instanceof Error
+            ? err.message
+            : "Network error while uploading audio."
+        );
+      }
+      if (hasSpeechRec) {
+        setCaptureMode("live");
       }
     } finally {
       clearTimeout(timeoutId);
@@ -465,7 +513,9 @@ export function VoiceRecorder({
               title={
                 captureMode === "live"
                   ? "Instant zero-delay browser speech-to-text"
-                  : "Record audio + transcribe via server AI"
+                  : aiConfigured
+                  ? "Record audio + transcribe via Gemini AI"
+                  : "Record audio (add GEMINI_API_KEY in Settings/Vercel)"
               }
               className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1 text-[11px] font-medium text-[var(--text-main)] disabled:opacity-50"
             >
