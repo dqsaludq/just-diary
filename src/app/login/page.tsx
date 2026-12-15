@@ -65,11 +65,13 @@ export default function LoginPage() {
         </div>
 
         {integrations && !integrations.supabase.configured && (
-          <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs text-amber-700 dark:text-amber-300 space-y-1">
+          <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs text-amber-700 dark:text-amber-300 space-y-1 break-words overflow-hidden">
             <strong>Supabase Not Configured</strong>
-            <p>
-              Set <code>NEXT_PUBLIC_SUPABASE_URL</code> and <code>NEXT_PUBLIC_SUPABASE_ANON_KEY</code>{" "}
-              in <code>.env.local</code> and apply <code>supabase/migrations/001_initial_schema.sql</code>.
+            <p className="break-words">
+              Set <code className="break-all">NEXT_PUBLIC_SUPABASE_URL</code> and{" "}
+              <code className="break-all">NEXT_PUBLIC_SUPABASE_ANON_KEY</code> in{" "}
+              <code>.env.local</code> (or Vercel Environment Variables) and apply{" "}
+              <code className="break-all">supabase/migrations/001_initial_schema.sql</code>.
             </p>
           </div>
         )}
